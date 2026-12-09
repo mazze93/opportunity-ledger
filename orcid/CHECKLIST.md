@@ -138,6 +138,12 @@ Steps, all his to take:
 
 If he skips Zenodo, `software.bib` adds the three headline releases by hand instead.
 
+`software.bib` holds no comments or `note` fields, for the same reason as `works.bib` (ORCID's importer stops with "Token mismatch" on them). Its notes live here. Import it only if Zenodo stays off, since Zenodo DOIs plus these entries would make duplicates. After import, set each work's type to Software; release dates are from the GitHub releases.
+
+- github-mcp-gateway v1.1.0: OAuth 2.1 (PKCE, DCR, CIMD), 24 tools, cosign-signed release with SBOM and SLSA provenance.
+- Stratum v0.5.0: Python reference and TypeScript port, 16 contract invariants, signed release. Source: github.com/mazze93/stratum.
+- Stele v1.2.0: 13 tripwires, each logged to an audit trail. Source: github.com/mazze93/stele.
+
 ## Gaps: verified work with no page on his site
 
 His site is the source of truth, so each of these should get a page or a line there:
