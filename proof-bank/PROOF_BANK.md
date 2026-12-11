@@ -234,6 +234,27 @@ All are `verified-artifact` for existence only. Their own pages say they aren't 
 - **Status:** `verified-artifact`.
 - **Roles:** DEVREL.
 
+### T8. Secure Pride release scan gate
+
+- **Claim:** He wrote the Secure Pride release workflow. It builds the container image, scans it with Trivy (pinned v0.36.0) for CRITICAL and HIGH findings with fixes available, and fails the run on any hit. The push job runs only after the scan passes, and publishes to GHCR with an SBOM.
+- **Resume wording:** "Wrote a release gate for Secure Pride: every container image is scanned with Trivy for critical and high vulnerabilities, and nothing is pushed to the registry unless the scan passes; images ship with an SBOM."
+- **Evidence:**
+  - [Secure-Pride/secure-pride `.github/workflows/release.yml`](https://github.com/Secure-Pride/secure-pride/blob/bc9945f057fc5e4eab6884786b4c8c2c197e223e/.github/workflows/release.yml): `scan` job (`severity: CRITICAL,HIGH`, `exit-code: '1'`, `ignore-unfixed: true`); `build-push` has `needs: scan` and `sbom: true`. The file's only author in git history is him.
+  - `pride-locks.yml` in the same repo runs Trivy on the pride-locks package.
+- **Date:** read at commit bc9945f (2026-12-10) on 2026-12-11.
+- **Status:** `verified-artifact`. No count of blocked releases is claimed.
+- **Roles:** SEC.
+
+### T9. model-inventory skill
+
+- **Claim:** He wrote model-inventory, a stdlib-Python skill that finds AI models on a machine (Ollama, Hugging Face, LM Studio, MLX, Unsloth, and loose .gguf, .safetensors, .bin, .pt, .pth, .mlx, .npz and .onnx files), says with evidence whether each is re-downloadable, locally built or fine-tuned, checks Ollama layer digests against the registry, and archives to a drive the user picks with SHA-256 verification. It never deletes. It has 26 tests.
+- **Resume wording:** "Wrote model-inventory: finds the AI models on a machine across Ollama, Hugging Face, LM Studio, MLX and loose weight files, records where each came from with evidence, matches layer digests against the registry, and archives with SHA-256 verification; 26 tests."
+- **Evidence:** [mazze93/claude-code-skills `skills/model-inventory`](https://github.com/mazze93/claude-code-skills/tree/5f7669650d1fd10f2fecf50c0fb6f06d7d731658/skills/model-inventory) (`SKILL.md`, `scripts/model_inventory.py`, `scripts/tests/test_model_inventory.py`).
+- **Date:** read at commit 5f76696 (2026-12-09) on 2026-12-11.
+- **Status:** `verified-artifact`.
+- **Do not say:** that it scans model files for malicious code (pickle or otherwise). It inventories and verifies; it does not inspect contents for payloads.
+- **Roles:** SEC.
+
 ---
 
 ## 4. DevRel, content and community
