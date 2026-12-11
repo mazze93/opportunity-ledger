@@ -16,7 +16,7 @@
   "d1_databases": [{
     "binding": "DB",
     "database_name": "opportunity-ledger-workspace",
-    "database_id": "REPLACE_AT_DEPLOY",
+    "database_id": "1b549d1e-35ec-4118-a9a8-79b72f76bdad",
     "migrations_dir": "drizzle"
   }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "opportunity-ledger-workspace-feeds" }],
