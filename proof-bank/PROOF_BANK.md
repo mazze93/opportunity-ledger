@@ -239,7 +239,7 @@ All are `verified-artifact` for existence only. Their own pages say they aren't 
 - **Claim:** He wrote the Secure Pride release workflow. It builds the container image, scans it with Trivy (pinned v0.36.0) for CRITICAL and HIGH findings with fixes available, and fails the run on any hit. The push job runs only after the scan passes, and publishes to GHCR with an SBOM.
 - **Resume wording:** "Wrote a release gate for Secure Pride: every container image is scanned with Trivy for critical and high vulnerabilities, and nothing is pushed to the registry unless the scan passes; images ship with an SBOM."
 - **Evidence:**
-  - [Secure-Pride/secure-pride `.github/workflows/release.yml`](https://github.com/Secure-Pride/secure-pride/blob/bc9945f057fc5e4eab6884786b4c8c2c197e223e/.github/workflows/release.yml): `scan` job (`severity: CRITICAL,HIGH`, `exit-code: '1'`, `ignore-unfixed: true`); `build-push` has `needs: scan` and `sbom: true`. The file's only author in git history is him.
+  - [Secure-Pride/secure-pride `.github/workflows/release.yml`](https://github.com/Secure-Pride/secure-pride/blob/bc9945f057fc5e4eab6884786b4c8c2c197e223e/.github/workflows/release.yml): `scan` job (`severity: CRITICAL,HIGH`, `exit-code: '1'`, `ignore-unfixed: true`); `build-push` has `needs: scan` and `sbom: true`. In the full history (2026-05-09 to 2026-12-10), all five human commits to the file are his; Dependabot made three action-pin bumps.
   - `pride-locks.yml` in the same repo runs Trivy on the pride-locks package.
 - **Date:** read at commit bc9945f (2026-12-10) on 2026-12-11.
 - **Status:** `verified-artifact`. No count of blocked releases is claimed.
