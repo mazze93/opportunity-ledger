@@ -1,0 +1,31 @@
+// opportunity-ledger-workspace: private shortlist workspace at ledger.mazzeleczzare.com.
+// Deploy from this folder: npx wrangler deploy   (the build step embeds web/ into the Worker)
+// Reachable ONLY through the custom domain, which Cloudflare Access gates; the
+// Worker also verifies the Access assertion itself and refuses with 503 until
+// the Access secrets below are set.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "opportunity-ledger-workspace",
+  "main": "dist/server/index.js",
+  "compatibility_date": "2026-09-25",
+  "build": { "command": "node scripts/build.mjs" },
+  // No *.workers.dev URL and no preview URLs: both would sit outside Access.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "ledger.mazzeleczzare.com", "custom_domain": true }],
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "opportunity-ledger-workspace",
+    "database_id": "REPLACE_AT_DEPLOY",
+    "migrations_dir": "drizzle"
+  }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "opportunity-ledger-workspace-feeds" }],
+  // Daily refresh of the four Ashby boards: 13:00 UTC is 8:00 AM Eastern in winter, 9:00 AM in summer.
+  "triggers": { "crons": ["0 13 * * *"] },
+  // Secrets (wrangler secret put, never committed):
+  //   ACCESS_TEAM_DOMAIN  daedalus-labs.cloudflareaccess.com
+  //   ACCESS_AUD          Application Audience (AUD) tag of the "opportunity-ledger-workspace" Access app
+  //   ALLOWED_EMAIL       the one email allowed in
+  //   LEDGER_TOKEN        optional; with var LEDGER_BASE_URL, enables the old Ledger API sync
+  "observability": { "enabled": true }
+}

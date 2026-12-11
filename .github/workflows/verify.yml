@@ -17,3 +17,6 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run test:runtime
+      - name: Workspace tests, build and artifact check
+        working-directory: workspace
+        run: node --test test/*.test.mjs && node scripts/build.mjs && node scripts/validate-artifact.mjs

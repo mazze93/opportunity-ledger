@@ -1,5 +1,10 @@
-/** Private owner workspace. Sites dispatch authenticates visitors before this Worker.
+/** Private owner workspace, deployed on its own Cloudflare Worker.
+ * Two gates (fail closed): Cloudflare Access in front of the hostname, then this
+ * Worker verifies the Access assertion (RS256, issuer, audience, expiry, one
+ * allowed email) on every request. No request header alone grants access.
  * No messages or applications are sent. ATS content is untrusted and rendered as text.
+ * Side effects: D1 and R2 writes; network GETs to Ashby boards, the optional
+ * Ledger API, and https://<team>/cdn-cgi/access/certs (signing keys).
  */
 const HTML = "BUILD_HTML";
 export const BOARDS=[{board:'semgrep',company:'Semgrep'},{board:'afterquery',company:'AfterQuery'},{board:'Theori',company:'Theori'},{board:'socure',company:'Socure'}];
@@ -12,6 +17,28 @@ export const TRACKS={
  'Product engineering':/product engineer|software engineer|full.stack|frontend|front.end|design engineer/i
 };
 const NOW=()=>new Date().toISOString();
+/* ---- Cloudflare Access verification (port of desk/src/access.ts) ---- */
+const TEAM_DOMAIN=/^[a-z0-9-]{1,63}\.cloudflareaccess\.com$/,AUD_TAG=/^[a-f0-9]{32,128}$/,EMAIL=/^[^\s@]{1,64}@[^\s@]{1,253}$/;
+/** Read Access settings from Worker secrets; null when any is missing or malformed. */
+export function readAccessConfig(env){const teamDomain=String(env?.ACCESS_TEAM_DOMAIN??'').trim().toLowerCase(),aud=String(env?.ACCESS_AUD??'').trim().toLowerCase(),allowedEmail=String(env?.ALLOWED_EMAIL??'').trim().toLowerCase();if(!TEAM_DOMAIN.test(teamDomain)||!AUD_TAG.test(aud)||!EMAIL.test(allowedEmail))return null;return {teamDomain,aud,allowedEmail};}
+function b64url(segment){if(!/^[A-Za-z0-9_-]*$/.test(segment))throw new Error('bad base64url');const bin=atob(segment.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-segment.length%4)%4));const out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;}
+function jsonPart(segment){const v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b64url(segment)));if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('not an object');return v;}
+function claimsProblem(p,cfg,nowSeconds){if(p.iss!=='https://'+cfg.teamDomain)return 'issuer mismatch';const audOk=typeof p.aud==='string'?p.aud.toLowerCase()===cfg.aud:Array.isArray(p.aud)&&p.aud.some(a=>typeof a==='string'&&a.toLowerCase()===cfg.aud);if(!audOk)return 'audience mismatch';if(typeof p.exp!=='number'||p.exp<=nowSeconds)return 'expired or missing exp';if(p.nbf!==undefined&&(typeof p.nbf!=='number'||p.nbf>nowSeconds+60))return 'not yet valid';if(typeof p.email!=='string'||p.email.toLowerCase()!==cfg.allowedEmail)return 'email not allowed';return null;}
+async function findKey(keys,team,kid){return (await keys(team,false)).find(k=>k.kid===kid)||(await keys(team,true)).find(k=>k.kid===kid);}
+/** Verify one Access assertion. Pure apart from the injected key fetcher. */
+export async function verifyAccessJwt(token,cfg,keys,now=Date.now()){
+ if(!token)return {ok:false,reason:'no access assertion'};if(token.length>8192)return {ok:false,reason:'assertion too long'};
+ const parts=token.split('.');if(parts.length!==3)return {ok:false,reason:'malformed assertion'};const [h,p,s]=parts;
+ try{const header=jsonPart(h);if(header.alg!=='RS256'||typeof header.kid!=='string')return {ok:false,reason:'unsupported algorithm'};
+ const payload=jsonPart(p);const problem=claimsProblem(payload,cfg,Math.floor(now/1000));if(problem)return {ok:false,reason:problem};
+ const jwk=await findKey(keys,cfg.teamDomain,header.kid);if(!jwk||jwk.kty!=='RSA')return {ok:false,reason:'unknown signing key'};
+ const key=await crypto.subtle.importKey('jwk',{kty:'RSA',n:jwk.n,e:jwk.e,alg:'RS256',ext:true},{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+ if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,b64url(s),new TextEncoder().encode(h+'.'+p)))return {ok:false,reason:'bad signature'};
+ return {ok:true,email:String(payload.email).toLowerCase()};}catch{return {ok:false,reason:'unreadable assertion'};}}
+/** Signing keys with a 10-minute in-isolate cache. Side effect: GET https://<team>/cdn-cgi/access/certs. */
+export function cachedKeyFetcher(fetchImpl,ttl=600000){let cache=null;return async(team,force)=>{if(!force&&cache&&cache.team===team&&Date.now()-cache.at<ttl)return cache.keys;const r=await fetchImpl('https://'+team+'/cdn-cgi/access/certs',{redirect:'error'});if(!r.ok)throw new Error('certs HTTP '+r.status);const b=await r.json();const keys=Array.isArray(b.keys)?b.keys.filter(k=>k&&typeof k.kid==='string'&&typeof k.n==='string'&&typeof k.e==='string'):[];cache={team,keys,at:Date.now()};return keys;};}
+const page=(status,text)=>new Response('<!doctype html><meta charset="utf-8"><title>Opportunity Ledger</title><p>'+text+'</p>',{status,headers:{'content-type':'text/html;charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'}});
+
 const json=(x,status=200)=>new Response(JSON.stringify(x),{status,headers:{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'}});
 const err=(message,status=400)=>Object.assign(new Error(message),{status});
 const safeText=(x,max=500)=>typeof x==='string'?x.normalize('NFKC').replace(/\s+/g,' ').trim().slice(0,max):'';
@@ -85,7 +112,7 @@ async function refresh(env,source='direct'){
 async function state(env){
  const list=await rows(env,`SELECT r.*,v.status,v.stage,v.applied_at,v.followup_at,v.notes,v.draft,v.version,v.updated_at FROM roles r LEFT JOIN reviews v ON r.id=v.role_id ORDER BY r.last_seen DESC LIMIT 5000`);
  const feeds=await rows(env,'SELECT * FROM feed_runs ORDER BY finished_at DESC LIMIT 60');const settings=Object.fromEntries((await rows(env,"SELECT * FROM settings WHERE key!='refresh_lock'")).map(r=>[r.key,JSON.parse(r.value)]));
- return {roles:list.map(r=>({...r,mode:workMode(r.location,r.mode==='remote',r.mode),tracks:JSON.parse(r.tracks),evidence:JSON.parse(r.evidence),status:r.status||'needs review',stage:r.stage||'not started',version:r.version||0,fit:score({...r,mode:workMode(r.location,r.mode==='remote',r.mode)})})),feeds,settings,boards:BOARDS,setup:{database:'connected',snapshots:env.BUCKET?'bound':'missing',ledger:env.LEDGER_BASE_URL&&env.LEDGER_TOKEN?'configured — test sync to verify':'setup required',authentication:'Sites private access',schedule:settings.schedule||{state:'not configured'},apiCoverage:'Latest 100 candidates under upstream policy; no pagination or closure signal'},generated_at:NOW()};
+ return {roles:list.map(r=>({...r,mode:workMode(r.location,r.mode==='remote',r.mode),tracks:JSON.parse(r.tracks),evidence:JSON.parse(r.evidence),status:r.status||'needs review',stage:r.stage||'not started',version:r.version||0,fit:score({...r,mode:workMode(r.location,r.mode==='remote',r.mode)})})),feeds,settings,boards:BOARDS,setup:{database:'connected',snapshots:env.BUCKET?'bound':'missing',ledger:env.LEDGER_BASE_URL&&env.LEDGER_TOKEN?'configured — test sync to verify':'setup required',authentication:'Cloudflare Access · one allowed email · assertion verified in the Worker',schedule:settings.schedule||{state:'not configured'},apiCoverage:'Latest 100 candidates under upstream policy; no pagination or closure signal'},generated_at:NOW()};
 }
 async function saveReview(req,env,actor){
  const p=await payload(req);if(!p||typeof p.id!=='string'||!Number.isInteger(p.version))throw err('Role and version required');
@@ -97,14 +124,22 @@ async function saveReview(req,env,actor){
  if(!result)throw err('This role changed in another session. Reload before saving.',409);
  await env.DB.prepare('INSERT INTO events VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),p.id,actor,time,JSON.stringify({action:'review saved',status:p.status,stage:p.stage,version:result.version})).run();return result;
 }
-export default {async fetch(req,env){
- const u=new URL(req.url);const user=req.headers.get('oai-authenticated-user-id');
- // /api/refresh and /api/health support identity-less service requests ONLY behind
- // the owner-private Sites dispatch gate. Never expose this Worker independently.
- const serviceRoute=['/api/refresh','/api/health','/api/schedule-state'].includes(u.pathname);
- if(!user&&!serviceRoute)return u.pathname.startsWith('/api/')?json({error:'Sign in required'},401):new Response('<a target="_top" href="/signin-with-chatgpt?returnTo=%2F">Sign in to Opportunity Ledger</a>',{status:401,headers:{'content-type':'text/html'}});
+/** Unattended daily refresh from the Worker's own cron trigger. Records only what actually ran. */
+export async function runScheduled(env,scheduledTime=Date.now()){
+ let results,state='enabled';try{results=await refresh(env,'direct');}catch(e){results=[{board:'all',status:'failed',error:safeText(e.message)}];state='blocked';}
+ const failed=results.filter(r=>r.status!=='ok').length;
+ await setting(env,'schedule',{state,description:'Cloudflare cron trigger, daily 13:00 UTC (8:00 AM Eastern in winter, 9:00 AM in summer). Last run: '+(failed?failed+' of '+results.length+' feeds failed':'all '+results.length+' feeds ok')+'.',verified_at:new Date(scheduledTime).toISOString()});
+ return results;}
+/** Build the Worker. Tests inject the key fetcher and clock; production uses defaults. */
+export function createWorker(deps){return {async fetch(req,env){
+ const u=new URL(req.url);
+ const cfg=readAccessConfig(env);
+ if(!cfg)return u.pathname.startsWith('/api/')?json({error:'Workspace access is not configured'},503):page(503,'Workspace access is not configured.');
+ const verdict=await verifyAccessJwt(req.headers.get('cf-access-jwt-assertion'),cfg,deps.keys,deps.now()).catch(()=>({ok:false,reason:'key fetch failed'}));
+ if(!verdict.ok){console.log(JSON.stringify({event:'workspace.denied',reason:verdict.reason,path:u.pathname}));return u.pathname.startsWith('/api/')?json({error:'Sign in through Cloudflare Access'},403):page(403,'Sign in through Cloudflare Access to use this workspace.');}
+ const user=verdict.email;
  try{
- if(u.pathname==='/'&&req.method==='GET')return new Response(HTML,{headers:{'content-type':'text/html;charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com"}});
+ if(u.pathname==='/'&&req.method==='GET')return new Response(HTML,{headers:{'content-type':'text/html;charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"}});
  if(!env.DB)throw err('D1 database not bound',503);
  if(req.method!=='GET'&&req.method!=='HEAD'){
  const origin=req.headers.get('origin');if(origin&&origin!==u.origin)throw err('Cross-origin write refused',403);
@@ -120,7 +155,8 @@ export default {async fetch(req,env){
  await env.DB.batch([env.DB.prepare('UPDATE roles SET closure=? WHERE id=?').bind(p.closure,p.id),env.DB.prepare('INSERT INTO events VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),p.id,user,NOW(),JSON.stringify({action:'closure reconciliation',closure:p.closure,reason:p.reason.slice(0,2000)}))]);return json({ok:true});
  }
  if(u.pathname==='/api/events'&&req.method==='GET')return json(await rows(env,'SELECT * FROM events WHERE role_id=? ORDER BY at DESC LIMIT 50',u.searchParams.get('id')||''));
- if(u.pathname==='/api/schedule-state'&&req.method==='POST'){if(user)throw err('Service-only setup route',403);const p=await payload(req);if(!['enabled','paused','blocked'].includes(p.state)||typeof p.description!=='string')throw err('Invalid schedule state');await setting(env,'schedule',{state:p.state,description:p.description.slice(0,500),verified_at:NOW()});return json({ok:true});}
  return json({error:'Not found'},404);
  }catch(e){return json({error:e.status?e.message:'Operation failed. No completion is claimed; check Worker logs.'},e.status||500);}
- }};
+ },
+ async scheduled(event,env,ctx){ctx.waitUntil(runScheduled(env,event.scheduledTime));}};}
+export default createWorker({keys:cachedKeyFetcher((...a)=>fetch(...a)),now:()=>Date.now()});
